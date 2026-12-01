@@ -9,6 +9,7 @@ import { unitsView } from "./views/units_view.js";
 import { participantsView } from "./views/participants_view.js";
 import { stubsView } from "./views/stubs_view.js";
 import { auditView } from "./views/audit_view.js";
+import { gateView } from "./views/gate_view.js";
 
 const { createApp, ref, computed, onMounted } = Vue;
 
@@ -60,6 +61,7 @@ const shellTemplate = `
       ${participantsView}
       ${stubsView}
       ${auditView}
+      ${gateView}
     </main>
   </template>
 </div>`;
@@ -87,6 +89,7 @@ createApp({
       "主体",
       "空桩桥",
       "操作审计",
+      "申报闸",
     ];
     const api = createApi(token);
     const periods = ref([]);
@@ -101,6 +104,9 @@ createApp({
     const units = ref([]);
     const participantRows = ref([]);
     const auditRows = ref([]);
+    const gateEligibility = ref([]);
+    const gateAdmissions = ref([]);
+    const gateClosed = ref(false);
     const stubErr = ref("");
     const bidForm = ref({
       unit_code: "U-GAS-04",
@@ -148,11 +154,19 @@ createApp({
         map[b.unit_code] = map[b.unit_code] || {
           unit: b.unit_code,
           fuel: b.fuel_type,
+          gate_eligible: b.gate_eligible,
+          owner_status: b.owner_status,
           segments: [],
         };
         map[b.unit_code].segments.push(b);
       }
       return Object.values(map);
+    });
+
+    const selectedUnitBlocked = computed(() => {
+      const code = bidForm.value.unit_code;
+      const g = bidGroups.value.find((x) => x.unit === code);
+      return g ? g.gate_eligible === false : false;
     });
 
     const filteredLedger = computed(() =>
@@ -224,6 +238,7 @@ createApp({
         loadParticipants(),
         loadAudits(),
         loadRuns(),
+        loadGatePage(),
       ]);
     }
 
@@ -258,6 +273,44 @@ createApp({
     }
     async function loadAudits() {
       auditRows.value = (await api.audits()).items;
+    }
+    async function loadGatePage() {
+      if (!selectedPeriod.value) return;
+      const [elig, adm] = await Promise.all([
+        api.gateEligibility(selectedPeriod.value),
+        api.gateAdmissions(),
+      ]);
+      gateEligibility.value = elig.items;
+      gateClosed.value = elig.gate_closed;
+      gateAdmissions.value = adm.items;
+    }
+
+    async function deactivateSubject(key) {
+      try {
+        await api.deactivateParticipant(key);
+        flashOk(`主体 ${key} 已停用，其机组禁再过申报闸`);
+        await refreshAll();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
+
+    async function quickAdmit(row) {
+      try {
+        await api.admitBid({
+          period_id: selectedPeriod.value,
+          unit_code: row.unit_code,
+          segment_no: (gateAdmissions.value
+            .filter((a) => a.unit_code === row.unit_code)
+            .reduce((m, a) => Math.max(m, a.segment_no), 0)) + 1,
+          price_yuan_mwh: 300,
+          quantity_mwh: 20,
+        });
+        flashOk(`${row.unit_code} 已过闸，正式放行记录已写入`);
+        await refreshAll();
+      } catch (e) {
+        flashErr(e);
+      }
     }
 
     async function doCloseGate() {
@@ -321,12 +374,13 @@ createApp({
     }
     async function submitBid() {
       try {
-        await api.post("/api/market/bids", {
+        await api.admitBid({
           period_id: selectedPeriod.value,
           ...bidForm.value,
         });
-        flashOk("报价段已保存");
+        flashOk("已过闸，正式放行记录已写入 gate_admissions");
         await loadBids();
+        await loadGatePage();
       } catch (e) {
         flashErr(e);
       }
@@ -406,6 +460,10 @@ createApp({
       units,
       participantRows,
       auditRows,
+      gateEligibility,
+      gateAdmissions,
+      gateClosed,
+      selectedUnitBlocked,
       stubErr,
       canDispatch,
       canTrade,
@@ -425,6 +483,9 @@ createApp({
       assessFormal,
       tryScada,
       tryCim,
+      loadGatePage,
+      deactivateSubject,
+      quickAdmit,
     };
   },
   template: shellTemplate,

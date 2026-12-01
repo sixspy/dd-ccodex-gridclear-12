@@ -39,6 +39,12 @@ export function createApi(tokenRef) {
     dashboard: (periodId) => request(`/api/market/dashboard/${periodId}`),
     gates: () => request("/api/gates"),
     closeGate: (pid) => request(`/api/gates/${pid}/close`, { method: "POST" }),
+    gateEligibility: (pid) => request(`/api/gates/eligibility/${pid}`),
+    gateAdmissions: () => request("/api/gates/admissions"),
+    admitBid: (payload) =>
+      request("/api/gates/admit", { method: "POST", body: payload }),
+    deactivateParticipant: (key) =>
+      request(`/api/market/participants/${key}/deactivate`, { method: "POST" }),
     runClearing: (payload) => request("/api/clearings/run", { method: "POST", body: payload }),
     snapshots: () => request("/api/snapshots"),
     sealSnapshot: (id) => request(`/api/snapshots/${id}/seal`, { method: "POST" }),

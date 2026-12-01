@@ -4,8 +4,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from auth import AuthHeader, require_trader_or_dispatcher, require_user
-from db import connect, now_iso, write_audit
+from auth import AuthHeader, require_dispatcher, require_trader_or_dispatcher, require_user
+from db import connect, gate_is_closed, now_iso, write_audit, write_history
 
 router = APIRouter(tags=["market"])
 
@@ -69,14 +69,57 @@ def bids_for_period(period_id: int, authorization: AuthHeader):
     require_user(authorization)
     with connect() as conn:
         rows = conn.execute(
-            """SELECT bs.*, gu.unit_name, gu.fuel_type
+            """SELECT bs.*, gu.unit_name, gu.fuel_type, gu.owner_key,
+                      p.status AS owner_status
                FROM bid_segments bs
                JOIN generating_units gu ON gu.unit_code=bs.unit_code
+               JOIN participants p ON p.participant_key=gu.owner_key
                WHERE bs.period_id=?
                ORDER BY bs.unit_code, bs.segment_no""",
             (period_id,),
         ).fetchall()
-    return {"period_id": period_id, "items": [dict(r) for r in rows]}
+        closed = gate_is_closed(conn, period_id)
+    items = []
+    for r in rows:
+        d = dict(r)
+        d["gate_eligible"] = (d["owner_status"] != "停用") and not closed
+        items.append(d)
+    return {"period_id": period_id, "items": items}
+
+
+@router.post("/api/market/participants/{participant_key}/deactivate")
+def deactivate_participant(participant_key: str, authorization: AuthHeader):
+    """机组主体停用：调度专属，留变更痕与审计；闸口据此联查禁报。"""
+    user = require_dispatcher(authorization)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT participant_key, status FROM participants WHERE participant_key=?",
+            (participant_key,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "市场主体不存在")
+        old_status = row["status"]
+        if old_status == "停用":
+            raise HTTPException(409, "主体已停用")
+        conn.execute(
+            "UPDATE participants SET status='停用' WHERE participant_key=?",
+            (participant_key,),
+        )
+        row_id = conn.execute(
+            "SELECT id FROM participants WHERE participant_key=?", (participant_key,)
+        ).fetchone()["id"]
+        write_history(
+            conn, "participants", row_id, "status", old_status, "停用", user
+        )
+        write_audit(
+            conn,
+            user,
+            "停用市场主体",
+            participant_key,
+            {"old_status": old_status, "new_status": "停用"},
+        )
+        conn.commit()
+    return {"participant_key": participant_key, "status": "停用"}
 
 
 @router.post("/api/market/bids")
@@ -92,6 +135,27 @@ def submit_bid(body: BidSegmentIn, authorization: AuthHeader):
         ).fetchone()
         if gate and gate["state"] == "closed":
             raise HTTPException(409, "申报闸已关，不可再报")
+        # 与闸班单写口同一套路径甲规则：停用主体禁再改申报曲线
+        owner = conn.execute(
+            """SELECT p.status
+               FROM generating_units gu
+               JOIN participants p ON p.participant_key = gu.owner_key
+               WHERE gu.unit_code=?""",
+            (body.unit_code,),
+        ).fetchone()
+        if not owner:
+            raise HTTPException(404, "机组不存在")
+        if owner["status"] == "停用":
+            write_audit(
+                conn,
+                user,
+                "申报闸拒放",
+                body.unit_code,
+                {"period_id": body.period_id, "segment_no": body.segment_no,
+                 "reason": "主体已停用，禁再改申报曲线"},
+            )
+            conn.commit()
+            raise HTTPException(409, "主体已停用，禁再改申报曲线")
         conn.execute(
             """INSERT INTO bid_segments(period_id,unit_code,segment_no,price_yuan_mwh,
                quantity_mwh,bid_status,submitted_by,submitted_at)

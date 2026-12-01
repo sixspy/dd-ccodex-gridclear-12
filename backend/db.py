@@ -206,6 +206,23 @@ CREATE TABLE IF NOT EXISTS row_locks(
   acquired_at TEXT NOT NULL,
   ttl_seconds INTEGER NOT NULL DEFAULT 300
 );
+
+CREATE TABLE IF NOT EXISTS gate_admissions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  period_id INTEGER NOT NULL,
+  unit_code TEXT NOT NULL,
+  segment_no INTEGER NOT NULL,
+  price_yuan_mwh REAL NOT NULL,
+  quantity_mwh REAL NOT NULL,
+  owner_key TEXT NOT NULL,
+  owner_status_at_admit TEXT NOT NULL,
+  gate_state_at_admit TEXT NOT NULL,
+  admitted_by TEXT NOT NULL,
+  admitted_at TEXT NOT NULL,
+  UNIQUE(period_id, unit_code, segment_no),
+  FOREIGN KEY(period_id) REFERENCES delivery_periods(id),
+  FOREIGN KEY(unit_code) REFERENCES generating_units(unit_code)
+);
 """
 
 
